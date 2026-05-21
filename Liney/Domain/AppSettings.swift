@@ -361,6 +361,7 @@ struct AppSettings: Codable, Hashable {
     var sidebarRootOrder: [SidebarRootItem]
     var keyboardShortcutOverrides: [String: KeyboardShortcutOverride]
     var logLevel: AppLogLevel
+    var hooksEnabled: Bool
 
     init(
         appLanguage: AppLanguage = .automatic,
@@ -407,7 +408,8 @@ struct AppSettings: Codable, Hashable {
         workspaceGroups: [WorkspaceGroup] = [],
         sidebarRootOrder: [SidebarRootItem] = [],
         keyboardShortcutOverrides: [String: KeyboardShortcutOverride] = [:],
-        logLevel: AppLogLevel = .off
+        logLevel: AppLogLevel = .off,
+        hooksEnabled: Bool = false
     ) {
         let normalizedKeyboardShortcutOverrides = LineyKeyboardShortcuts.normalizedOverrides(keyboardShortcutOverrides)
         let normalizedAgentPresets = lineyNormalizedAgentPresets(agentPresets)
@@ -479,6 +481,7 @@ struct AppSettings: Codable, Hashable {
         self.workspaceGroups = workspaceGroups
         self.sidebarRootOrder = sidebarRootOrder
         self.logLevel = logLevel
+        self.hooksEnabled = hooksEnabled
     }
 }
 
@@ -529,6 +532,7 @@ extension AppSettings {
         case sidebarRootOrder
         case keyboardShortcutOverrides
         case logLevel
+        case hooksEnabled
     }
 
     init(from decoder: any Decoder) throws {
@@ -586,7 +590,8 @@ extension AppSettings {
             workspaceGroups: try container.decodeIfPresent([WorkspaceGroup].self, forKey: .workspaceGroups) ?? [],
             sidebarRootOrder: try container.decodeIfPresent([SidebarRootItem].self, forKey: .sidebarRootOrder) ?? [],
             keyboardShortcutOverrides: try container.decodeIfPresent([String: KeyboardShortcutOverride].self, forKey: .keyboardShortcutOverrides) ?? [:],
-            logLevel: try container.decodeIfPresent(AppLogLevel.self, forKey: .logLevel) ?? .off
+            logLevel: try container.decodeIfPresent(AppLogLevel.self, forKey: .logLevel) ?? .off,
+            hooksEnabled: try container.decodeIfPresent(Bool.self, forKey: .hooksEnabled) ?? false
         )
     }
 }
@@ -876,6 +881,8 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
     case openHistory
     case refreshSelectedWorkspace
     case refreshAllRepositories
+    case nextWorkspace
+    case previousWorkspace
     case newTab
     case closeTab
     case nextTab
@@ -890,6 +897,7 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
     case duplicatePane
     case togglePaneZoom
     case closePane
+    case resetTerminal
     case minimizeWindow
     case closeWindow
     case enterFullScreen
@@ -919,7 +927,9 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
              .openHistory:
             return .general
         case .refreshSelectedWorkspace,
-             .refreshAllRepositories:
+             .refreshAllRepositories,
+             .nextWorkspace,
+             .previousWorkspace:
             return .workspace
         case .newTab,
              .closeTab,
@@ -935,7 +945,8 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
              .splitDown,
              .duplicatePane,
              .togglePaneZoom,
-             .closePane:
+             .closePane,
+             .resetTerminal:
             return .panes
         case .newWindow,
              .minimizeWindow,
@@ -991,6 +1002,10 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
             return lineyLocalizedSettingsString("settings.shortcuts.action.refreshSelectedWorkspace.title")
         case .refreshAllRepositories:
             return lineyLocalizedSettingsString("settings.shortcuts.action.refreshAllRepositories.title")
+        case .nextWorkspace:
+            return lineyLocalizedSettingsString("settings.shortcuts.action.nextWorkspace.title")
+        case .previousWorkspace:
+            return lineyLocalizedSettingsString("settings.shortcuts.action.previousWorkspace.title")
         case .newTab:
             return lineyLocalizedSettingsString("settings.shortcuts.action.newTab.title")
         case .closeTab:
@@ -1019,6 +1034,8 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
             return lineyLocalizedSettingsString("settings.shortcuts.action.togglePaneZoom.title")
         case .closePane:
             return lineyLocalizedSettingsString("settings.shortcuts.action.closePane.title")
+        case .resetTerminal:
+            return lineyLocalizedSettingsString("settings.shortcuts.action.resetTerminal.title")
         case .minimizeWindow:
             return lineyLocalizedSettingsString("settings.shortcuts.action.minimizeWindow.title")
         case .closeWindow:
@@ -1074,6 +1091,10 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
             return lineyLocalizedSettingsString("settings.shortcuts.action.refreshSelectedWorkspace.subtitle")
         case .refreshAllRepositories:
             return lineyLocalizedSettingsString("settings.shortcuts.action.refreshAllRepositories.subtitle")
+        case .nextWorkspace:
+            return lineyLocalizedSettingsString("settings.shortcuts.action.nextWorkspace.subtitle")
+        case .previousWorkspace:
+            return lineyLocalizedSettingsString("settings.shortcuts.action.previousWorkspace.subtitle")
         case .newTab:
             return lineyLocalizedSettingsString("settings.shortcuts.action.newTab.subtitle")
         case .closeTab:
@@ -1102,6 +1123,8 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
             return lineyLocalizedSettingsString("settings.shortcuts.action.togglePaneZoom.subtitle")
         case .closePane:
             return lineyLocalizedSettingsString("settings.shortcuts.action.closePane.subtitle")
+        case .resetTerminal:
+            return lineyLocalizedSettingsString("settings.shortcuts.action.resetTerminal.subtitle")
         case .minimizeWindow:
             return lineyLocalizedSettingsString("settings.shortcuts.action.minimizeWindow.subtitle")
         case .closeWindow:
@@ -1157,6 +1180,10 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
             return StoredShortcut(key: "r", command: true, shift: false, option: false, control: false)
         case .refreshAllRepositories:
             return StoredShortcut(key: "r", command: true, shift: true, option: false, control: false)
+        case .nextWorkspace:
+            return StoredShortcut(key: "]", command: true, shift: true, option: false, control: false)
+        case .previousWorkspace:
+            return StoredShortcut(key: "[", command: true, shift: true, option: false, control: false)
         case .newTab:
             return StoredShortcut(key: "t", command: true, shift: false, option: false, control: false)
         case .closeTab:
@@ -1184,6 +1211,8 @@ enum LineyShortcutAction: String, CaseIterable, Hashable, Identifiable {
         case .togglePaneZoom:
             return StoredShortcut(key: "\r", command: true, shift: true, option: false, control: false)
         case .closePane:
+            return nil
+        case .resetTerminal:
             return nil
         case .minimizeWindow:
             return StoredShortcut(key: "m", command: true, shift: false, option: false, control: false)

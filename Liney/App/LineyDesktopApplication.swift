@@ -92,6 +92,7 @@ public final class LineyDesktopApplication: NSObject {
     private var windowContexts: [WindowContext] = []
     private var hotKeyWindowSettings = AppSettings()
     private var lastPrimaryWindowState: PersistedWorkspaceState?
+    private var hasFiredAppLaunchHook = false
 
     public override init() {
         super.init()
@@ -113,6 +114,7 @@ public final class LineyDesktopApplication: NSObject {
 
         Task { @MainActor in
             await loadWindowContextIfNeeded(context, updateHotKeySettings: true)
+            self.fireAppLaunchHookIfNeeded()
         }
     }
 
@@ -139,6 +141,32 @@ public final class LineyDesktopApplication: NSObject {
             context.store.stopSleepPrevention()
             context.store.flushPendingPersistence()
         }
+        HookRunner.shared.fireBlocking(
+            .appOnQuit,
+            context: HookContext.app(appVersion: Self.applicationVersion()),
+            timeout: HookRunner.appQuitTimeout
+        )
+    }
+
+    private func fireAppLaunchHookIfNeeded() {
+        guard !hasFiredAppLaunchHook else { return }
+        hasFiredAppLaunchHook = true
+        // Sync the master switch from the loaded settings before the first
+        // notification has a chance to fire — otherwise the on_launch hook
+        // would never see the toggle as enabled on cold start.
+        let enabled = activeStore?.appSettings.hooksEnabled
+            ?? primaryWindowContext?.store.appSettings.hooksEnabled
+            ?? hotKeyWindowSettings.hooksEnabled
+        HookRunner.shared.updateMasterSwitch(enabled)
+        HookRunner.shared.fire(
+            .appOnLaunch,
+            context: HookContext.app(appVersion: Self.applicationVersion())
+        )
+    }
+
+    static func applicationVersion() -> String {
+        let info = Bundle.main.infoDictionary
+        return (info?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
     }
 
     public func navigateToWorkspace(id workspaceID: UUID, worktreePath: String? = nil) {
@@ -152,6 +180,56 @@ public final class LineyDesktopApplication: NSObject {
                 workspace.switchToWorktree(path: worktreePath, restartRunning: false)
             }
             return
+        }
+    }
+
+    /// Routes a notification delivered through the `liney notify` CLI to the
+    /// most relevant workspace. Pane and workspace IDs in the request narrow
+    /// the target; otherwise the active workspace receives the notification.
+    func routeAgentNotification(_ request: AgentNotifyRequest) {
+        let paneID = request.paneID.flatMap { UUID(uuidString: $0) }
+        let workspaceID = request.workspaceID.flatMap { UUID(uuidString: $0) }
+
+        // 1. Explicit workspace ID wins.
+        if let workspaceID {
+            for context in windowContexts {
+                if let workspace = context.store.workspaces.first(where: { $0.id == workspaceID }) {
+                    workspace.postAgentNotification(
+                        title: request.title,
+                        body: request.body,
+                        paneID: paneID,
+                        agentName: request.agentName
+                    )
+                    return
+                }
+            }
+        }
+
+        // 2. Pane lookup: find the workspace whose currently-active session
+        //    controller owns the pane (the `LINEY_PANE_ID` env var path).
+        if let paneID {
+            for context in windowContexts {
+                for workspace in context.store.workspaces
+                where workspace.sessionController.session(for: paneID) != nil {
+                    workspace.postAgentNotification(
+                        title: request.title,
+                        body: request.body,
+                        paneID: paneID,
+                        agentName: request.agentName
+                    )
+                    return
+                }
+            }
+        }
+
+        // 3. Fallback: active workspace.
+        if let workspace = activeWorkspaceStore?.selectedWorkspace {
+            workspace.postAgentNotification(
+                title: request.title,
+                body: request.body,
+                paneID: paneID,
+                agentName: request.agentName
+            )
         }
     }
 
@@ -205,6 +283,18 @@ public final class LineyDesktopApplication: NSObject {
         store.selectPreviousTab(in: workspace)
     }
 
+    public func selectNextWorkspace() {
+        activeStore?.selectNextWorkspace()
+    }
+
+    public func selectPreviousWorkspace() {
+        activeStore?.selectPreviousWorkspace()
+    }
+
+    public var canCycleWorkspaces: Bool {
+        (activeStore?.workspaces.count ?? 0) > 1
+    }
+
     func insertQuickCommand(_ preset: QuickCommandPreset) {
         activeStore?.insertQuickCommand(preset)
     }
@@ -252,6 +342,16 @@ public final class LineyDesktopApplication: NSObject {
             return
         }
         store.closePane(in: workspace, paneID: paneID)
+    }
+
+    func resetFocusedPaneTerminal() {
+        guard let store = activeStore,
+              let workspace = store.selectedWorkspace,
+              let paneID = workspace.sessionController.focusedPaneID,
+              let session = workspace.sessionController.session(for: paneID) else {
+            return
+        }
+        session.resetTerminal()
     }
 
     /// Smart close: close focused pane if multiple panes exist, otherwise close the tab.
@@ -433,6 +533,13 @@ public final class LineyDesktopApplication: NSObject {
 
     var activeWorkspaceStore: WorkspaceStore? {
         activeWindowContext?.store ?? primaryWindowContext?.store
+    }
+
+    /// All open workspace stores across windows. Exposed for the IPC
+    /// control host so it can iterate workspaces without reaching into
+    /// the private `WindowContext` struct.
+    var allWorkspaceStores: [WorkspaceStore] {
+        windowContexts.map(\.store)
     }
 
     private var activeStore: WorkspaceStore? {

@@ -116,6 +116,8 @@ final class ApplicationMenuController: NSObject {
         addShortcutItem(title: localized("menu.file.splitDown"), shortcutAction: .splitDown, to: fileMenu, target: target)
         addShortcutItem(title: localized("menu.file.duplicatePane"), shortcutAction: .duplicatePane, to: fileMenu, target: target)
         fileMenu.addItem(.separator())
+        addShortcutItem(title: localized("menu.file.resetTerminal"), shortcutAction: .resetTerminal, to: fileMenu, target: target)
+        fileMenu.addItem(.separator())
         addShortcutItem(title: localized("menu.file.closeTab"), shortcutAction: .closeTab, to: fileMenu, target: target)
         addShortcutItem(title: localized("menu.file.closePane"), shortcutAction: .closePane, to: fileMenu, target: target)
 
@@ -166,6 +168,9 @@ final class ApplicationMenuController: NSObject {
         workspaceMenuItem.submenu = workspaceMenu
         addShortcutItem(title: localized("menu.workspace.refreshSelected"), shortcutAction: .refreshSelectedWorkspace, to: workspaceMenu, target: target)
         addShortcutItem(title: localized("menu.workspace.refreshAll"), shortcutAction: .refreshAllRepositories, to: workspaceMenu, target: target)
+        workspaceMenu.addItem(.separator())
+        addShortcutItem(title: localized("menu.workspace.nextWorkspace"), shortcutAction: .nextWorkspace, to: workspaceMenu, target: target)
+        addShortcutItem(title: localized("menu.workspace.previousWorkspace"), shortcutAction: .previousWorkspace, to: workspaceMenu, target: target)
 
         let windowMenu = NSMenu(title: localized("menu.window"))
         windowMenuItem.submenu = windowMenu

@@ -11,6 +11,7 @@ APP_BUNDLE_PATH="${APP_BUNDLE_PATH:-}"
 DMG_PATH="${DMG_PATH:-}"
 RELEASE_ARCHS="${RELEASE_ARCHS:-arm64 x86_64}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
+ENTITLEMENTS_PATH="${ENTITLEMENTS_PATH:-$ROOT_DIR/Liney/Liney.entitlements}"
 BUILD_IF_MISSING="${BUILD_IF_MISSING:-1}"
 FORCE_REBUILD="${FORCE_REBUILD:-0}"
 NOTARIZE="${NOTARIZE:-0}"
@@ -184,7 +185,7 @@ if [[ ! -d "$APP_BUNDLE_PATH" ]]; then
 fi
 
 /usr/bin/codesign --remove-signature "$APP_BUNDLE_PATH" >/dev/null 2>&1 || true
-sparkle_codesign_app "$APP_BUNDLE_PATH" "$SIGNING_IDENTITY"
+sparkle_codesign_app "$APP_BUNDLE_PATH" "$SIGNING_IDENTITY" "$ENTITLEMENTS_PATH"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE_PATH"
 /usr/sbin/spctl --assess -vv --type execute "$APP_BUNDLE_PATH"
 
@@ -212,18 +213,85 @@ EOF
 
   if [[ -n "$NOTARYTOOL_PROFILE" ]]; then
     echo "Using notarytool profile: $NOTARYTOOL_PROFILE"
-    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARYTOOL_PROFILE" --wait
+    NOTARY_AUTH_ARGS=(--keychain-profile "$NOTARYTOOL_PROFILE")
   else
-    xcrun notarytool submit "$DMG_PATH" \
-      --apple-id "$APPLE_ID" \
-      --team-id "$APPLE_TEAM_ID" \
-      --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-      --wait
+    NOTARY_AUTH_ARGS=(
+      --apple-id "$APPLE_ID"
+      --team-id "$APPLE_TEAM_ID"
+      --password "$APPLE_APP_SPECIFIC_PASSWORD"
+    )
   fi
 
-  xcrun stapler staple "$APP_BUNDLE_PATH"
-  xcrun stapler staple "$DMG_PATH"
-  xcrun stapler validate "$DMG_PATH"
+  echo "Submitting $DMG_PATH for notarization..."
+  NOTARY_SUBMIT_LOG="$OUTPUT_DIR/notarytool-submit.log"
+  : >"$NOTARY_SUBMIT_LOG"
+  # `xcrun notarytool submit` occasionally crashes with SIGBUS *after* Apple
+  # has already returned the submission id. Capture the exit code without
+  # aborting, then fall back to the log: if an id was issued, the upload
+  # actually succeeded and we should proceed to poll status.
+  set +e
+  xcrun notarytool submit "$DMG_PATH" "${NOTARY_AUTH_ARGS[@]}" 2>&1 | tee "$NOTARY_SUBMIT_LOG"
+  NOTARY_SUBMIT_RC=${PIPESTATUS[0]}
+  set -e
+  SUBMIT_OUTPUT=$(<"$NOTARY_SUBMIT_LOG")
+  SUBMISSION_ID=$(printf '%s\n' "$SUBMIT_OUTPUT" \
+    | sed -n 's/^[[:space:]]*id:[[:space:]]*//p' \
+    | head -n1)
+  if [[ -z "$SUBMISSION_ID" ]]; then
+    echo "notarytool submit failed (exit $NOTARY_SUBMIT_RC) and no submission id was parsed (see $NOTARY_SUBMIT_LOG)" >&2
+    exit 1
+  fi
+  if [[ "$NOTARY_SUBMIT_RC" -ne 0 ]]; then
+    echo "notarytool submit exited $NOTARY_SUBMIT_RC after receiving submission id $SUBMISSION_ID; continuing to poll status." >&2
+  fi
+  echo "Submission id: $SUBMISSION_ID"
+
+  # Best-effort: poll briefly so we can staple if Apple is fast, but don't
+  # block the release if notarization is still queued. An un-stapled DMG is
+  # still notarized server-side — Gatekeeper fetches the ticket online on
+  # first launch. Hard-fail only on an explicit reject (Invalid/Rejected).
+  POLL_INTERVAL="${NOTARYTOOL_POLL_INTERVAL:-15}"
+  POLL_TIMEOUT="${NOTARYTOOL_POLL_TIMEOUT:-120}"
+  POLL_DEADLINE=$(( $(date +%s) + POLL_TIMEOUT ))
+  NOTARIZATION_ACCEPTED=0
+  while :; do
+    if (( $(date +%s) > POLL_DEADLINE )); then
+      echo "Notarization still pending after ${POLL_TIMEOUT}s; continuing without stapling (id: $SUBMISSION_ID)." >&2
+      echo "Check later with: xcrun notarytool info $SUBMISSION_ID --keychain-profile <profile>" >&2
+      break
+    fi
+    if ! INFO_OUTPUT=$(xcrun notarytool info "$SUBMISSION_ID" "${NOTARY_AUTH_ARGS[@]}" 2>&1); then
+      echo "notarytool info failed; retrying in ${POLL_INTERVAL}s..." >&2
+      sleep "$POLL_INTERVAL"
+      continue
+    fi
+    STATUS=$(printf '%s\n' "$INFO_OUTPUT" \
+      | sed -n 's/^[[:space:]]*status:[[:space:]]*//p' \
+      | head -n1)
+    echo "Notarization status: ${STATUS:-unknown}"
+    case "$STATUS" in
+      Accepted)
+        NOTARIZATION_ACCEPTED=1
+        break
+        ;;
+      "In Progress"|"")
+        sleep "$POLL_INTERVAL"
+        ;;
+      *)
+        echo "Notarization ended with status: $STATUS" >&2
+        xcrun notarytool log "$SUBMISSION_ID" "${NOTARY_AUTH_ARGS[@]}" >&2 || true
+        exit 1
+        ;;
+    esac
+  done
+
+  if [[ "$NOTARIZATION_ACCEPTED" == "1" ]]; then
+    xcrun stapler staple "$APP_BUNDLE_PATH"
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+  else
+    echo "Skipping stapler: notarization not yet Accepted. DMG will rely on online Gatekeeper check at first launch." >&2
+  fi
 fi
 
 echo "Signed app bundle: $APP_BUNDLE_PATH"

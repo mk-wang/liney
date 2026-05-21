@@ -30,6 +30,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var suppressQuitConfirmationUntil: Date?
     @MainActor private var pendingIncomingURLs: [URL] = []
     @MainActor private var isReadyToHandleURLs = false
+    @MainActor private var agentNotifyServer: AgentNotifyServer?
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
         if lineyIsRunningTests() {
@@ -80,6 +81,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 Task { @MainActor in
                     self.applicationMenuController.applySettings(settings)
                     self.desktopApplication?.updateHotKeyWindowSettings(settings)
+                    HookRunner.shared.updateMasterSwitch(settings.hooksEnabled)
                     if settings.dynamicIslandEnabled {
                         IslandPanelController.shared.workspaceStore = self.desktopApplication?.activeWorkspaceStore
                         IslandPanelController.shared.show()
@@ -120,6 +122,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     }
                 }
                 self.drainPendingIncomingURLs()
+                self.startAgentNotifyServer()
             }
         }
     }
@@ -252,7 +255,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         guard Thread.isMainThread else { return }
         MainActor.assumeIsolated {
+            agentNotifyServer?.stop()
+            agentNotifyServer = nil
             desktopApplication?.shutdown()
+        }
+    }
+
+    @MainActor
+    private func startAgentNotifyServer() {
+        guard agentNotifyServer == nil else { return }
+        let dispatcher = LineyControlDispatcher(host: desktopApplication)
+        let server = AgentNotifyServer { [weak dispatcher] frame -> Data? in
+            guard let dispatcher else { return nil }
+            return AgentNotifyMainActorBridge.dispatchOnMain(frame, dispatcher: dispatcher)
+        }
+        do {
+            try server.start()
+            agentNotifyServer = server
+        } catch {
+            NSLog("[Liney] agent-notify server failed to start: %@", String(describing: error))
         }
     }
 
@@ -476,6 +497,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return desktopApplication.selectedWorkspaceSupportsRepositoryFeatures
             case .refreshAllRepositories:
                 return desktopApplication.hasRepositoryWorkspaces
+            case .nextWorkspace, .previousWorkspace:
+                return desktopApplication.canCycleWorkspaces
             case .newTab:
                 return desktopApplication.hasSelectedWorkspace
             case .closeTab:
@@ -492,7 +515,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                  .splitDown,
                  .duplicatePane,
                  .togglePaneZoom,
-                 .closePane:
+                 .closePane,
+                 .resetTerminal:
                 return desktopApplication.hasFocusedPane
             case .minimizeWindow, .closeWindow, .enterFullScreen:
                 return NSApp.keyWindow != nil
@@ -579,6 +603,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .refreshAllRepositories:
             desktopApplication?.refreshAllRepositories()
 
+        case .nextWorkspace:
+            desktopApplication?.selectNextWorkspace()
+
+        case .previousWorkspace:
+            desktopApplication?.selectPreviousWorkspace()
+
         case .newTab:
             desktopApplication?.createTabInSelectedWorkspace()
 
@@ -620,6 +650,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         case .closePane:
             desktopApplication?.closeFocusedPane()
+
+        case .resetTerminal:
+            desktopApplication?.resetFocusedPaneTerminal()
 
         case .minimizeWindow:
             NSApp.keyWindow?.performMiniaturize(nil)

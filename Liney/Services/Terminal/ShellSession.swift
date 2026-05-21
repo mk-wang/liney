@@ -99,7 +99,8 @@ final class ShellSession: ObservableObject, Identifiable {
     init(snapshot: PaneSnapshot) {
         let launchConfiguration = Self.makeLaunchConfiguration(
             backendConfiguration: snapshot.backendConfiguration,
-            preferredWorkingDirectory: snapshot.preferredWorkingDirectory
+            preferredWorkingDirectory: snapshot.preferredWorkingDirectory,
+            paneID: snapshot.id
         )
 
         let surface = TerminalSurfaceFactory.make(
@@ -130,7 +131,8 @@ final class ShellSession: ObservableObject, Identifiable {
         self.preferredWorkingDirectory = snapshot.preferredWorkingDirectory
         self.launchConfiguration = Self.makeLaunchConfiguration(
             backendConfiguration: snapshot.backendConfiguration,
-            preferredWorkingDirectory: snapshot.preferredWorkingDirectory
+            preferredWorkingDirectory: snapshot.preferredWorkingDirectory,
+            paneID: snapshot.id
         )
         self.title = launchConfiguration.command.displayName
         self.surfaceController = surfaceController
@@ -212,7 +214,8 @@ final class ShellSession: ObservableObject, Identifiable {
     func start() {
         launchConfiguration = Self.makeLaunchConfiguration(
             backendConfiguration: backendConfiguration,
-            preferredWorkingDirectory: preferredWorkingDirectory
+            preferredWorkingDirectory: preferredWorkingDirectory,
+            paneID: id
         )
         title = launchConfiguration.command.displayName
 
@@ -222,6 +225,7 @@ final class ShellSession: ObservableObject, Identifiable {
         surfaceController.startManagedSessionIfNeeded()
         surfaceController.setFocused(isFocusedInWorkspace)
         syncManagedProcessStateAfterLaunch()
+        HookRunner.shared.fire(.sessionOnStart, context: makeHookContext())
     }
 
     func restart(in workingDirectory: String? = nil) {
@@ -233,7 +237,8 @@ final class ShellSession: ObservableObject, Identifiable {
         let previousLaunchConfiguration = launchConfiguration
         launchConfiguration = Self.makeLaunchConfiguration(
             backendConfiguration: backendConfiguration,
-            preferredWorkingDirectory: preferredWorkingDirectory
+            preferredWorkingDirectory: preferredWorkingDirectory,
+            paneID: id
         )
         surfaceController.updateLaunchConfiguration(launchConfiguration)
         processReaper(previousLaunchConfiguration)
@@ -302,6 +307,10 @@ final class ShellSession: ObservableObject, Identifiable {
 
     func toggleReadOnly() {
         surfaceController.toggleReadOnly()
+    }
+
+    func resetTerminal() {
+        surfaceController.resetTerminal()
     }
 
     func scrollByLines(_ delta: Int) {
@@ -378,9 +387,11 @@ final class ShellSession: ObservableObject, Identifiable {
 
     private static func makeLaunchConfiguration(
         backendConfiguration: SessionBackendConfiguration,
-        preferredWorkingDirectory: String
+        preferredWorkingDirectory: String,
+        paneID: UUID
     ) -> TerminalLaunchConfiguration {
-        let baseEnvironment = LineyTerminalManagedProcessReaper.prepareEnvironment(defaultEnvironment())
+        var baseEnvironment = LineyTerminalManagedProcessReaper.prepareEnvironment(defaultEnvironment())
+        baseEnvironment[LineyAgentNotifyEnvironment.paneIDKey] = paneID.uuidString.lowercased()
         return backendConfiguration.makeLaunchConfiguration(
             preferredWorkingDirectory: preferredWorkingDirectory,
             baseEnvironment: baseEnvironment
@@ -396,6 +407,25 @@ final class ShellSession: ObservableObject, Identifiable {
         self.exitCode = exitCode
         lifecycle = .exited
         pid = nil
+        HookRunner.shared.fire(.sessionOnExit, context: makeHookContext(exitCode: exitCode))
+    }
+
+    private func makeHookContext(exitCode: Int32? = nil) -> HookContext {
+        let backend: String
+        switch backendConfiguration.kind {
+        case .localShell: backend = "localShell"
+        case .ssh: backend = "ssh"
+        case .agent: backend = "agent"
+        case .tmuxAttach: backend = "tmuxAttach"
+        }
+        return HookContext(
+            appVersion: LineyDesktopApplication.applicationVersion(),
+            sessionID: id.uuidString.lowercased(),
+            sessionCWD: effectiveWorkingDirectory,
+            sessionShell: launchConfiguration.command.executablePath,
+            sessionBackend: backend,
+            sessionExitCode: exitCode
+        )
     }
 
     private func restorableBackendConfiguration() -> SessionBackendConfiguration {
@@ -530,7 +560,7 @@ enum TerminalWorkspaceAction {
     case equalizeSplits
     case togglePaneZoom
     case closePane
-    case desktopNotification(title: String)
+    case desktopNotification(title: String, body: String?)
 }
 
 nonisolated struct LineyTerminalManagedProcessMetadata: Equatable {

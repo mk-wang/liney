@@ -89,6 +89,11 @@ final class LineyGhosttyController: ManagedTerminalSessionSurfaceController {
         _ = terminalView.performBindingAction("toggle_readonly")
     }
 
+    func resetTerminal() {
+        focus()
+        _ = terminalView.performBindingAction("reset")
+    }
+
     func scrollByLines(_ delta: Int) {
         guard delta != 0 else { return }
         // Prefer ghostty's `scroll_page_lines` binding which scrolls an exact
@@ -207,7 +212,7 @@ final class LineyGhosttyController: ManagedTerminalSessionSurfaceController {
             let body = action.action.desktop_notification.body.map(String.init(cString:))
             let islandEnabled = IslandPanelController.shared.workspaceStore?.appSettings.dynamicIslandEnabled == true
             if islandEnabled {
-                onWorkspaceAction?(.desktopNotification(title: body ?? title))
+                onWorkspaceAction?(.desktopNotification(title: title, body: body))
             } else {
                 LineyGhosttyNotificationCenter.shared.deliver(title: title, body: body)
             }
@@ -508,7 +513,6 @@ private final class LineyGhosttySurfaceView: NSView {
     private var surfaceUserdataToken: UnsafeMutableRawPointer?
     private var pointerShape: ghostty_action_mouse_shape_e = GHOSTTY_MOUSE_SHAPE_DEFAULT
     private var cursorVisible = true
-    private var cursorHiddenToken = false
     private var mouseInside = false
     private var markedText = NSMutableAttributedString()
     private var keyTextAccumulator: [String]?
@@ -1588,14 +1592,12 @@ private final class LineyGhosttySurfaceView: NSView {
     }
 
     private func updateCursorVisibility() {
-        let shouldHide = mouseInside && !cursorVisible
-        guard shouldHide != cursorHiddenToken else { return }
-        cursorHiddenToken = shouldHide
-        if shouldHide {
-            NSCursor.hide()
-        } else {
-            NSCursor.unhide()
-        }
+        // Use the system one-shot hide so the cursor reappears on any mouse
+        // motion. NSCursor.hide() increments a process-wide counter that must
+        // be balanced with unhide(); a missed unhide (focus change, surface
+        // teardown) leaves the cursor stuck invisible after a single click.
+        guard mouseInside, !cursorVisible else { return }
+        NSCursor.setHiddenUntilMouseMoves(true)
     }
 
     private func cursor(for shape: ghostty_action_mouse_shape_e) -> NSCursor {
